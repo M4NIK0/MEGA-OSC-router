@@ -11,9 +11,7 @@
 class IPlugin
 {
     public:
-        IPlugin();
-
-        ~IPlugin();
+        virtual ~IPlugin() = default;
 
     private:
 };
