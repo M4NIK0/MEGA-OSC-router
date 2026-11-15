@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(MEGA-OSC-router
+project(mega-osc-router
     VERSION 0.1.0
     LANGUAGES CXX
 )
@@ -61,7 +61,6 @@ find_package(Qt6 6.5 CONFIG REQUIRED COMPONENTS Widgets)
 
 add_executable(mega-osc-router
     src/main.cpp
-        src/plugins/IPlugin.cpp
         src/plugins/IPlugin.hpp
         src/OSC/Server.cpp
         src/OSC/Server.hpp
@@ -69,7 +68,6 @@ add_executable(mega-osc-router
         src/Processes/Thread.hpp
         src/Networking/Packets.cpp
         src/Networking/Packets.hpp
-        src/Processes/ICallback.cpp
         src/Processes/ICallback.hpp
 )
 
