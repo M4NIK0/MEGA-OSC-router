@@ -44,23 +44,29 @@ CPMAddPackage(
         "BOOST_INCLUDE_LIBRARIES log"
 )
 
-# Add enet package
-CPMAddPackage(
-        NAME enet
-        GIT_REPOSITORY https://github.com/lsalzman/enet.git
-        GIT_TAG "v1.3.18"
-)
-
 CPMAddPackage(
     NAME oscpp
     GITHUB_REPOSITORY kaoskorobase/oscpp
     GIT_TAG 1.0.0
 )
 
+CPMAddPackage(
+    NAME libconfig
+    GIT_REPOSITORY https://github.com/hyperrealm/libconfig.git
+    GIT_TAG v1.8.3
+    OPTIONS
+        "BUILD_SHARED_LIBS OFF"
+        "BUILD_EXAMPLES OFF"
+        "BUILD_TESTS OFF"
+)
+
 find_package(Qt6 6.5 CONFIG REQUIRED COMPONENTS Widgets)
+configure_file(config.cfg "${CMAKE_CURRENT_BINARY_DIR}/config.cfg" COPYONLY)
 
 add_executable(mega-osc-router
-    src/main.cpp
+        src/main.cpp
+        src/Config/RouterConfig.cpp
+        src/Config/RouterConfig.hpp
         src/plugins/IPlugin.hpp
         src/OSC/Server.cpp
         src/OSC/Server.hpp
@@ -71,13 +77,17 @@ add_executable(mega-osc-router
         src/Processes/ICallback.hpp
 )
 
-target_link_libraries(mega-osc-router PRIVATE Qt6::Widgets Boost::log oscpp::oscpp)
+target_link_libraries(mega-osc-router PRIVATE
+    Qt6::Widgets
+    Boost::log
+    oscpp::oscpp
+    config++
+)
 
 if(WIN32)
     target_link_libraries(mega-osc-router PRIVATE ws2_32)
     target_link_libraries(mega-osc-router PRIVATE winmm)
 endif()
-target_link_libraries(mega-osc-router PUBLIC enet)
 
 set_target_properties(mega-osc-router PROPERTIES
     OUTPUT_NAME "mega-osc-router"
@@ -89,6 +99,7 @@ install(TARGETS mega-osc-router
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
     BUNDLE DESTINATION .
 )
+install(FILES config.cfg DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
 # Qt 6.5+ generates a deployment script that copies Qt and plugin libraries
 # into the install tree. CPack then packages the complete runnable tree.

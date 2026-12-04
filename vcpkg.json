@@ -4,6 +4,7 @@
   "description": "MEGA OSC router",
   "dependencies": [
     "qtbase",
-    "boost-log"
+    "boost-log",
+    "libconfig"
   ]
 }
