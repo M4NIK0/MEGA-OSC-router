@@ -1,0 +1,31 @@
+inputs = (
+  {
+    name = "inport1";
+    port = 1955;
+    host = "0.0.0.0";
+  },
+  {
+    name = "inport2";
+    port = 1956;
+    host = "0.0.0.0";
+  }
+);
+
+outputs = (
+  {
+    name = "outport1";
+    port = 9002;
+    host = "127.0.0.1";
+  },
+  {
+    name = "outport2";
+    port = 9003;
+    host = "127.0.0.1";
+  }
+);
+
+vrc = {
+  input_port = 9001;
+  output_port = 9000;
+  host = "127.0.0.1";
+};
