@@ -26,6 +26,7 @@ static constexpr SocketHandle InvalidSocket = -1;
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <exception>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
@@ -79,14 +80,10 @@ Server::~Server()
 #endif
 }
 
-void Server::addListener(std::uint16_t port, std::string ipAddress)
+Server::Listener Server::openListener(const ListenerConfig &config)
 {
-    if (port == 0)
+    if (config.port == 0)
         throw std::invalid_argument("OSC listener port must not be zero");
-    for (const auto &listener : listeners) {
-        if (listener.port == port)
-            throw std::invalid_argument("OSC listener port already exists");
-    }
 
     const SocketHandle socketFd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (socketFd == InvalidSocket)
@@ -96,70 +93,140 @@ void Server::addListener(std::uint16_t port, std::string ipAddress)
     localAddress.sin_family = AF_INET;
     const int addressResult =
 #ifdef _WIN32
-        InetPtonA(AF_INET, ipAddress.c_str(), &localAddress.sin_addr);
+        InetPtonA(AF_INET, config.ipAddress.c_str(), &localAddress.sin_addr);
 #else
-        inet_pton(AF_INET, ipAddress.c_str(), &localAddress.sin_addr);
+        inet_pton(AF_INET, config.ipAddress.c_str(), &localAddress.sin_addr);
 #endif
     if (addressResult != 1) {
         closeSocket(socketFd);
         if (addressResult == 0)
             throw std::invalid_argument("Invalid IPv4 listen address: " +
-                                        ipAddress);
+                                        config.ipAddress);
         throw std::runtime_error("Could not parse IPv4 listen address");
     }
-    localAddress.sin_port = htons(port);
+    localAddress.sin_port = htons(config.port);
     if (::bind(socketFd, reinterpret_cast<const sockaddr *>(&localAddress),
                sizeof(localAddress)) != 0) {
         closeSocket(socketFd);
-        throw std::runtime_error("Could not bind OSC listener " + ipAddress +
-                                 ":" + std::to_string(port));
+        throw std::runtime_error("Could not bind OSC listener " +
+                                 config.ipAddress + ":" +
+                                 std::to_string(config.port));
     }
-
-    listeners.push_back({std::move(ipAddress),
-                         static_cast<std::intptr_t>(socketFd), port});
+    return {config, static_cast<std::intptr_t>(socketFd)};
 }
 
-void Server::addForwardTarget(std::uint16_t port, std::string host,
-                              std::vector<std::uint16_t> ignoredInputPorts)
+Server::ForwardTarget Server::resolveTarget(const TargetConfig &config)
 {
-    if (port == 0)
+    if (config.port == 0)
         throw std::invalid_argument("OSC forward target port must not be zero");
-    if (host.empty())
+    if (config.host.empty())
         throw std::invalid_argument("OSC forward target host must not be empty");
-    for (const std::uint16_t inputPort : ignoredInputPorts) {
-        if (inputPort == 0)
-            throw std::invalid_argument("Ignored input port must not be zero");
-    }
 
     addrinfo hints{};
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_DGRAM;
     addrinfo *results = nullptr;
-    const std::string service = std::to_string(port);
-    const int result = getaddrinfo(host.c_str(), service.c_str(), &hints,
-                                   &results);
+    const std::string service = std::to_string(config.port);
+    const int result = getaddrinfo(config.host.c_str(), service.c_str(),
+                                   &hints, &results);
     if (result != 0)
         throw std::runtime_error("Could not resolve OSC forward target '" +
-                                 host + "': " + gai_strerror(result));
+                                 config.host + "': " + gai_strerror(result));
 
     const auto *address =
         reinterpret_cast<const sockaddr_in *>(results->ai_addr);
     const std::uint32_t destinationAddress = address->sin_addr.s_addr;
     freeaddrinfo(results);
+    return {config, destinationAddress};
+}
 
-    forwardTargets.push_back({std::move(host), destinationAddress, port,
-                              std::move(ignoredInputPorts)});
+std::unique_lock<std::mutex> Server::lockListeners() const
+{
+    // listen() lets waiting threads go first between two iterations, as it
+    // would otherwise take the mutex back before they get a chance to run.
+    ++listenersWaiting;
+    std::unique_lock lock(listenersMutex);
+    --listenersWaiting;
+    listenersWaiting.notify_all();
+    return lock;
+}
+
+void Server::configure(const std::vector<ListenerConfig> &listenerConfigs,
+                       const std::vector<TargetConfig> &targetConfigs)
+{
+    for (std::size_t i = 0; i < listenerConfigs.size(); ++i) {
+        for (std::size_t j = 0; j < i; ++j) {
+            if (listenerConfigs[i].port == listenerConfigs[j].port)
+                throw std::invalid_argument(
+                    "OSC listener port " +
+                    std::to_string(listenerConfigs[i].port) +
+                    " is used more than once");
+        }
+    }
+
+    // Name resolution can be slow: do it before blocking the listener.
+    std::vector<ForwardTarget> newTargets;
+    for (const auto &config : targetConfigs)
+        newTargets.push_back(resolveTarget(config));
+
+    const auto lock = lockListeners();
+    std::vector<Listener> kept;
+    std::vector<ListenerConfig> removed;
+    for (const auto &listener : listeners) {
+        if (std::find(listenerConfigs.begin(), listenerConfigs.end(),
+                      listener.config) != listenerConfigs.end()) {
+            kept.push_back(listener);
+        } else {
+            // Closed first: a new listener may reuse its port.
+            removed.push_back(listener.config);
+            closeSocket(getSocket(listener.socket));
+        }
+    }
+    listeners = std::move(kept);
+
+    const std::size_t keptCount = listeners.size();
+    try {
+        for (const auto &config : listenerConfigs) {
+            const bool alreadyOpen = std::any_of(
+                listeners.begin(), listeners.end(),
+                [&config](const Listener &listener) {
+                    return listener.config == config;
+                });
+            if (!alreadyOpen)
+                listeners.push_back(openListener(config));
+        }
+    } catch (...) {
+        for (std::size_t i = keptCount; i < listeners.size(); ++i)
+            closeSocket(getSocket(listeners[i].socket));
+        listeners.resize(keptCount);
+        for (const auto &config : removed) {
+            try {
+                listeners.push_back(openListener(config));
+            } catch (const std::exception &error) {
+                std::cerr << "Could not restore listener: " << error.what()
+                          << '\n';
+            }
+        }
+        throw;
+    }
+
+    const std::unique_lock targetsLock(targetsMutex);
+    forwardTargets = std::move(newTargets);
 }
 
 Server::BindingId Server::bind(std::uint16_t port, std::string addressPrefix,
                                Handler handler)
 {
-    for (const auto &listener : listeners) {
-        if (listener.port == port)
-            return addBinding(port, std::move(addressPrefix),
-                              std::move(handler));
+    {
+        const auto lock = lockListeners();
+        if (std::none_of(listeners.begin(), listeners.end(),
+                         [port](const Listener &listener) {
+                             return listener.config.port == port;
+                         }))
+            throw std::invalid_argument(
+                "OSC binding refers to an unknown port");
     }
-    throw std::invalid_argument("OSC binding refers to an unknown port");
+    return addBinding(port, std::move(addressPrefix), std::move(handler));
 }
 
 Server::BindingId Server::bindAll(std::string addressPrefix, Handler handler)
@@ -194,7 +261,7 @@ void Server::sendTo(const ForwardTarget &target, const void *data,
     sockaddr_in destination{};
     destination.sin_family = AF_INET;
     destination.sin_addr.s_addr = target.ipv4Address;
-    destination.sin_port = htons(target.port);
+    destination.sin_port = htons(target.config.port);
 #ifdef _WIN32
     const int sent = sendto(getSocket(sendSocket),
                             static_cast<const char *>(data),
@@ -208,14 +275,24 @@ void Server::sendTo(const ForwardTarget &target, const void *data,
 #endif
     if (sent < 0 || static_cast<std::size_t>(sent) != size)
         throw std::runtime_error("Could not forward OSC packet to " +
-                                 target.host + ":" +
-                                 std::to_string(target.port));
+                                 target.config.host + ":" +
+                                 std::to_string(target.config.port));
 }
 
 void Server::send(const void *data, std::size_t size) const
 {
-    for (const auto &target : forwardTargets)
-        sendTo(target, data, size);
+    std::exception_ptr firstError;
+    const std::shared_lock lock(targetsMutex);
+    for (const auto &target : forwardTargets) {
+        try {
+            sendTo(target, data, size);
+        } catch (...) {
+            if (!firstError)
+                firstError = std::current_exception();
+        }
+    }
+    if (firstError)
+        std::rethrow_exception(firstError);
 }
 
 void Server::stop()
@@ -245,16 +322,25 @@ void Server::dispatchPacket(
 
 void Server::listen() const
 {
-    if (listeners.empty())
-        throw std::logic_error("Add at least one OSC listener before listen()");
+    {
+        const auto lock = lockListeners();
+        if (listeners.empty())
+            throw std::logic_error(
+                "Configure at least one OSC listener before listen()");
 
-    std::cout << "Listening for OSC on UDP endpoints";
-    for (const auto &listener : listeners)
-        std::cout << ' ' << listener.ipAddress << ':' << listener.port;
-    std::cout << " (Ctrl+C to stop)" << std::endl;
+        std::cout << "Listening for OSC on UDP endpoints";
+        for (const auto &listener : listeners)
+            std::cout << ' ' << listener.config.ipAddress << ':'
+                      << listener.config.port;
+        std::cout << " (Ctrl+C to stop)" << std::endl;
+    }
 
     std::array<char, 65536> buffer{};
     while (!stopRequested.load()) {
+        while (const int waiting = listenersWaiting.load())
+            listenersWaiting.wait(waiting);
+        const std::lock_guard listenersLock(listenersMutex);
+
         fd_set readSet;
         FD_ZERO(&readSet);
         SocketHandle largestSocket = 0;
@@ -294,26 +380,33 @@ void Server::listen() const
             if (received < 0)
                 throw std::runtime_error("Could not receive OSC packet");
 
-            for (const auto &target : forwardTargets) {
-                if (std::find(target.ignoredInputPorts.begin(),
-                              target.ignoredInputPorts.end(),
-                              listener.port) !=
-                    target.ignoredInputPorts.end())
-                    continue;
+            {
+                const std::shared_lock lock(targetsMutex);
+                for (const auto &target : forwardTargets) {
+                    const auto &ignored = target.config.ignoredInputPorts;
+                    if (std::find(ignored.begin(), ignored.end(),
+                                  listener.config.port) != ignored.end())
+                        continue;
 
-                sendTo(target, buffer.data(),
-                       static_cast<std::size_t>(received));
+                    // One unreachable target must not stop the router.
+                    try {
+                        sendTo(target, buffer.data(),
+                               static_cast<std::size_t>(received));
+                    } catch (const std::exception &error) {
+                        std::cerr << error.what() << '\n';
+                    }
+                }
             }
 
             try {
                 const std::shared_lock lock(bindingsMutex);
                 dispatchPacket(
-                    listener.port,
+                    listener.config.port,
                     OSCPP::Server::Packet(
                         buffer.data(), static_cast<std::size_t>(received)));
             } catch (const OSCPP::Error &error) {
                 std::cerr << "Ignoring invalid OSC packet on port "
-                          << listener.port << ": " << error.what() << '\n';
+                          << listener.config.port << ": " << error.what() << '\n';
             }
         }
     }
