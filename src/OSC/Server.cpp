@@ -10,6 +10,8 @@
 #include <ws2tcpip.h>
 using SocketHandle = SOCKET;
 static constexpr SocketHandle InvalidSocket = INVALID_SOCKET;
+#undef gai_strerror
+#define gai_strerror gai_strerrorA
 #else
 #include <arpa/inet.h>
 #include <netdb.h>

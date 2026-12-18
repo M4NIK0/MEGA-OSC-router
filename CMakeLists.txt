@@ -32,28 +32,20 @@ if(NOT EXISTS "${CPM_DOWNLOAD_LOCATION}")
 endif()
 include("${CPM_DOWNLOAD_LOCATION}")
 
-CPMAddPackage(
-    NAME Boost
-    VERSION 1.86.0
-    GITHUB_REPOSITORY boostorg/boost
-    GIT_TAG boost-1.86.0
-    GIT_SHALLOW YES
-    GIT_SUBMODULES_RECURSE YES
-    OPTIONS
-        "BOOST_ENABLE_CMAKE ON"
-        "BOOST_INCLUDE_LIBRARIES log"
-)
-
+# EXCLUDE_FROM_ALL keeps the headers and libraries of these dependencies out of
+# the install tree, and so out of the packages.
 CPMAddPackage(
     NAME oscpp
     GITHUB_REPOSITORY kaoskorobase/oscpp
     GIT_TAG 1.0.0
+    EXCLUDE_FROM_ALL YES
 )
 
 CPMAddPackage(
     NAME libconfig
     GIT_REPOSITORY https://github.com/hyperrealm/libconfig.git
     GIT_TAG v1.8.3
+    EXCLUDE_FROM_ALL YES
     OPTIONS
         "BUILD_SHARED_LIBS OFF"
         "BUILD_EXAMPLES OFF"
@@ -63,7 +55,8 @@ CPMAddPackage(
 find_package(Threads REQUIRED)
 find_package(Qt6 6.5 CONFIG REQUIRED COMPONENTS Widgets)
 
-add_executable(mega-osc-router
+# Unlike add_executable, this lets the deployment script find the Qt plugins.
+qt_add_executable(mega-osc-router
         src/main.cpp
         src/Config/RouterConfig.cpp
         src/Config/RouterConfig.hpp
@@ -97,7 +90,6 @@ add_executable(mega-osc-router
 
 target_link_libraries(mega-osc-router PRIVATE
     Qt6::Widgets
-    Boost::log
     oscpp::oscpp
     config++
     Threads::Threads
@@ -107,21 +99,49 @@ target_link_libraries(mega-osc-router PRIVATE
 if(WIN32)
     target_link_libraries(mega-osc-router PRIVATE ws2_32)
     target_link_libraries(mega-osc-router PRIVATE winmm)
+    target_compile_definitions(mega-osc-router PRIVATE
+        NOMINMAX
+        WIN32_LEAN_AND_MEAN
+    )
 endif()
 
 set_target_properties(mega-osc-router PROPERTIES
     OUTPUT_NAME "mega-osc-router"
     WIN32_EXECUTABLE ON
+    MACOSX_BUNDLE ON
 )
 
 include(GNUInstallDirs)
+
+# Makes the installed router use the Qt libraries packaged with it. Windows does
+# not need this, and macdeployqt takes care of it on macOS.
+if(UNIX AND NOT APPLE)
+    set_target_properties(mega-osc-router PROPERTIES
+        INSTALL_RPATH "$ORIGIN/../lib"
+    )
+endif()
+
+# The router looks for "plugins" and "config.cfg" next to its executable, or
+# next to the application bundle on macOS.
+if(APPLE)
+    set(MEGA_OSC_DATA_DIR "$<TARGET_BUNDLE_DIR:mega-osc-router>/..")
+    set(MEGA_OSC_INSTALL_DATA_DIR ".")
+else()
+    set(MEGA_OSC_DATA_DIR "$<TARGET_FILE_DIR:mega-osc-router>")
+    set(MEGA_OSC_INSTALL_DATA_DIR "${CMAKE_INSTALL_BINDIR}")
+endif()
+
 install(TARGETS mega-osc-router
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
     BUNDLE DESTINATION .
 )
+install(FILES config.cfg.example
+    DESTINATION "${MEGA_OSC_INSTALL_DATA_DIR}"
+    RENAME config.cfg
+)
 
-# Builds <name> as a shared library in the "plugins" directory next to the
-# router executable, from which it is loaded at startup.
+# Builds <name> as a shared library in the "plugins" directory from which the
+# router loads it at startup.
 function(mega_osc_add_plugin name)
     add_library(${name} MODULE ${ARGN})
     target_include_directories(${name} PRIVATE
@@ -132,10 +152,10 @@ function(mega_osc_add_plugin name)
         PREFIX ""
         SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
         CXX_VISIBILITY_PRESET hidden
-        LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:mega-osc-router>/plugins"
+        LIBRARY_OUTPUT_DIRECTORY "${MEGA_OSC_DATA_DIR}/plugins"
     )
     install(TARGETS ${name}
-        LIBRARY DESTINATION "${CMAKE_INSTALL_BINDIR}/plugins"
+        LIBRARY DESTINATION "${MEGA_OSC_INSTALL_DATA_DIR}/plugins"
     )
 endfunction()
 
@@ -150,6 +170,18 @@ if(COMMAND qt_generate_deploy_app_script)
         NO_TRANSLATIONS
     )
     install(SCRIPT "${QT_DEPLOY_SCRIPT}")
+endif()
+
+# Copying Qt into the bundle invalidates its signature, without which Apple
+# Silicon refuses to run it. "-" is an ad hoc signature: it needs no certificate.
+if(APPLE)
+    install(CODE [[
+        execute_process(
+            COMMAND codesign --force --deep --sign -
+                "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/mega-osc-router.app"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
+    ]])
 endif()
 
 set(CPACK_PACKAGE_NAME "mega-osc-router")

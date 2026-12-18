@@ -1,4 +1,4 @@
-# Builds the example plugin on its own, without the router or its Qt, Boost and
+# Builds the example plugin on its own, without the router or its Qt and
 # libconfig dependencies. The router's own build does not use this file.
 cmake_minimum_required(VERSION 3.24)
 

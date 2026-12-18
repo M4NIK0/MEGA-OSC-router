@@ -13,7 +13,6 @@
 #include <thread>
 
 #ifdef _WIN32
-#define NOMINMAX
 #include <windows.h>
 #endif
 
@@ -32,7 +31,8 @@ namespace
         stopSignal = 1;
     }
 
-    std::filesystem::path executableDirectory(const char *programName)
+    // Directory that holds the program, its plugins and its config file.
+    std::filesystem::path applicationDirectory(const char *programName)
     {
 #if defined(_WIN32)
         (void)programName;
@@ -43,15 +43,33 @@ namespace
         (void)programName;
         return std::filesystem::read_symlink("/proc/self/exe").parent_path();
 #else
-        return std::filesystem::absolute(programName).parent_path();
+        const std::filesystem::path directory =
+            std::filesystem::canonical(programName).parent_path();
+#ifdef __APPLE__
+        const std::filesystem::path bundle =
+            directory.parent_path().parent_path();
+        if (bundle.extension() == ".app")
+            return bundle.parent_path();
 #endif
+        return directory;
+#endif
+    }
+
+    // An application started from a file manager can have any working
+    // directory, hence the fallback.
+    std::string defaultConfigPath(const char *programName)
+    {
+        const char *name = "config.cfg";
+        if (std::filesystem::exists(name))
+            return name;
+        return (applicationDirectory(programName) / name).string();
     }
 
     int runHeadless(const std::string &configPath, const char *programName)
     {
         Router router;
         router.apply(loadRouterConfig(configPath));
-        router.loadPlugins(executableDirectory(programName) / "plugins");
+        router.loadPlugins(applicationDirectory(programName) / "plugins");
         while (!stopSignal && router.running())
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         return stopSignal ? 0 : 1;
@@ -67,7 +85,7 @@ namespace
         Router router;
         MainWindow window(router, config, configPath);
         window.show();
-        router.loadPlugins(executableDirectory(programName) / "plugins");
+        router.loadPlugins(applicationDirectory(programName) / "plugins");
 
         QTimer stopTimer;
         QObject::connect(&stopTimer, &QTimer::timeout, []() {
@@ -88,12 +106,14 @@ int main(int argc, char *argv[])
     std::signal(SIGTERM, handleStopSignal);
 
     if (headless) {
-        std::string configPath = "config.cfg";
-        for (int i = 1; i < argc; ++i) {
-            if (std::string_view(argv[i]) != "--headless")
-                configPath = argv[i];
-        }
         try {
+            std::string configPath;
+            for (int i = 1; i < argc; ++i) {
+                if (std::string_view(argv[i]) != "--headless")
+                    configPath = argv[i];
+            }
+            if (configPath.empty())
+                configPath = defaultConfigPath(argv[0]);
             return runHeadless(configPath, argv[0]);
         } catch (const std::exception &error) {
             std::cerr << "OSC error: " << error.what() << '\n';
@@ -106,7 +126,8 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName("M4NIK0");
     QApplication::setApplicationName("mega-osc-router");
     try {
-        return runWithWindow(argc > 1 ? argv[1] : "config.cfg", argv[0]);
+        return runWithWindow(
+            argc > 1 ? argv[1] : defaultConfigPath(argv[0]), argv[0]);
     } catch (const std::exception &error) {
         std::cerr << "OSC error: " << error.what() << '\n';
         QMessageBox::critical(nullptr, "MEGA OSC router", error.what());

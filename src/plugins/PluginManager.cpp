@@ -11,13 +11,13 @@
 #include "SharedLibrary.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <exception>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
-#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -40,9 +40,15 @@ namespace
     class PluginContext : public IPluginContext
     {
         public:
-            PluginContext(Server &server, std::stop_token stopToken)
-                : _server(server), _stopToken(std::move(stopToken))
+            explicit PluginContext(Server &server) : _server(server) {}
+
+            void requestStop()
             {
+                {
+                    const std::lock_guard lock(this->_mutex);
+                    this->_stopRequested.store(true);
+                }
+                this->_messageReady.notify_all();
             }
 
             void push(std::uint16_t port, const OSCPP::Server::Packet &packet)
@@ -63,9 +69,11 @@ namespace
             {
                 std::unique_lock lock(this->_mutex);
                 const bool ready = this->_messageReady.wait_for(
-                    lock, this->_stopToken, timeout,
-                    [this]() { return !this->_messages.empty(); });
-                if (!ready || this->_stopToken.stop_requested())
+                    lock, timeout, [this]() {
+                        return this->_stopRequested.load() ||
+                               !this->_messages.empty();
+                    });
+                if (!ready || this->_stopRequested.load())
                     return false;
                 message = std::move(this->_messages.front());
                 this->_messages.pop_front();
@@ -79,14 +87,14 @@ namespace
 
             bool stopRequested() const override
             {
-                return this->_stopToken.stop_requested();
+                return this->_stopRequested.load();
             }
 
         private:
             Server &_server;
-            std::stop_token _stopToken;
+            std::atomic<bool> _stopRequested = false;
             std::mutex _mutex;
-            std::condition_variable_any _messageReady;
+            std::condition_variable _messageReady;
             std::deque<PluginMessage> _messages;
     };
 }
@@ -96,7 +104,7 @@ class PluginManager::Plugin
     public:
         Plugin(Server &server, const std::filesystem::path &path)
             : _name(path.stem().string()), _library(path),
-              _instance(nullptr, nullptr)
+              _instance(nullptr, nullptr), _context(server)
         {
             const int version =
                 this->_library.get<int()>("megaOscPluginApiVersion")();
@@ -111,15 +119,19 @@ class PluginManager::Plugin
                 this->_library.get<void(IPlugin *)>("megaOscPluginDestroy");
             this->_instance = {create(), destroy};
 
-            this->_thread = std::jthread(
-                [this, &server](std::stop_token stopToken) {
-                    this->run(server, std::move(stopToken));
-                });
+            this->_thread =
+                std::thread([this, &server]() { this->run(server); });
+        }
+
+        ~Plugin()
+        {
+            this->requestStop();
+            this->_thread.join();
         }
 
         void requestStop()
         {
-            this->_thread.request_stop();
+            this->_context.requestStop();
         }
 
         PluginStatus::State state() const
@@ -135,15 +147,17 @@ class PluginManager::Plugin
         }
 
     private:
-        // Destroyed in reverse order: the thread is joined first, then the
-        // instance is deleted, and only then is its code unloaded.
+        // Once the thread has been joined, members are destroyed in reverse
+        // order: the instance is deleted before its code is unloaded.
         std::string _name;
         SharedLibrary _library;
         std::unique_ptr<IPlugin, void (*)(IPlugin *)> _instance;
+        PluginContext _context;
         mutable std::mutex _stateMutex;
         PluginStatus::State _state = PluginStatus::State::Running;
         std::string _error;
-        std::jthread _thread;
+        // Not a std::jthread, which Apple's standard library lacks.
+        std::thread _thread;
 
         void setState(PluginStatus::State state, std::string error = {})
         {
@@ -152,18 +166,17 @@ class PluginManager::Plugin
             this->_error = std::move(error);
         }
 
-        void run(Server &server, std::stop_token stopToken)
+        void run(Server &server)
         {
-            PluginContext context(server, std::move(stopToken));
             const Server::BindingId binding = server.bindAll(
-                "/", [&context](std::uint16_t port,
-                                const OSCPP::Server::Packet &packet) {
-                    context.push(port, packet);
+                "/", [this](std::uint16_t port,
+                            const OSCPP::Server::Packet &packet) {
+                    this->_context.push(port, packet);
                 });
 
             // An exception leaving a thread would terminate the whole router.
             try {
-                this->_instance->run(context);
+                this->_instance->run(this->_context);
                 this->setState(PluginStatus::State::Stopped);
             } catch (const std::exception &error) {
                 std::cerr << "Plugin '" << this->_name
@@ -197,7 +210,7 @@ void PluginManager::load(const std::filesystem::path &path)
         this->_plugins.push_back({path, nullptr, error.what()});
         throw;
     }
-    std::cout << "Loaded plugin " << path.string() << std::endl;
+    std::cout << "Loaded plugin " << path.filename().string() << std::endl;
 }
 
 void PluginManager::loadDirectory(const std::filesystem::path &directory)
@@ -216,8 +229,8 @@ void PluginManager::loadDirectory(const std::filesystem::path &directory)
         try {
             this->load(path);
         } catch (const std::exception &error) {
-            std::cerr << "Could not load plugin " << path.string() << ": "
-                      << error.what() << '\n';
+            std::cerr << "Could not load plugin " << path.filename().string()
+                      << ": " << error.what() << '\n';
         }
     }
 }

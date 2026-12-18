@@ -4,7 +4,7 @@ This project aims to give a fully supported OSC router including modules to incl
 
 ## Configure and build
 
-Boost.Log and the header-only OSCCPP library are downloaded automatically by CPM. Qt 6.5 or newer must
+libconfig and the header-only OSCPP library are downloaded automatically by CPM. Qt 6.5 or newer must
 be installed separately because Qt does not support being embedded as a normal
 CPM subdirectory:
 
@@ -12,11 +12,6 @@ CPM subdirectory:
 cmake -S . -B build
 cmake --build build
 ```
-
-The application uses Boost.Log's `BOOST_LOG_TRIVIAL` logger. The `boost-log`
-CPM dependency supplies Boost.Log and its required Boost libraries. The first
-configure/build downloads and compiles the dependencies, so it can take
-significantly longer than subsequent builds.
 
 The router opens a window with three tabs:
 
@@ -33,8 +28,9 @@ The router opens a window with three tabs:
 
 Use `--headless` to run without a window.
 
-The router loads `config.cfg` at startup; pass another config path as the
-first command-line argument. The example config has separate `inputs`,
+The router loads `config.cfg` at startup, from the working directory or else
+from next to the executable (next to the `.app` on macOS); pass another config
+path as a command-line argument. The example config has separate `inputs`,
 `outputs`, and `vrc` sections. Each input's `host` is the local IPv4 interface
 to bind (`127.0.0.1` for local traffic only, `0.0.0.0` for all interfaces).
 Without a config file, the window starts with the default VRChat ports only.
@@ -65,7 +61,7 @@ standard `find_package(Qt6 ...)` integration.
 ## Plugins
 
 Plugins are shared libraries loaded at startup from the `plugins` directory
-next to the executable. Each one implements `IPlugin::run`, which the router
+next to the executable (next to the `.app` on macOS). Each one implements `IPlugin::run`, which the router
 calls once on a thread dedicated to the plugin:
 
 ```cpp
@@ -119,8 +115,29 @@ cd build
 cpack
 ```
 
-The default generators produce `.tar.gz` and `.zip` packages. Select a
+The packages include the example plugin and `config.cfg.example` as
+`config.cfg`. The default generators produce `.tar.gz` and `.zip` packages. Select a
 specific generator with `cpack -G TGZ` or `cpack -G ZIP`.
+
+## Releases
+
+Pushing a version tag makes GitHub Actions build the packages for Linux
+(x86_64), Windows (x86_64) and macOS (Apple Silicon), then publish them as a
+GitHub release:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Pull requests build the packages without publishing them. Each package must
+start and load the example plugin for the build to pass.
+
+Extract a package and run `bin/mega-osc-router` (Linux, Windows) or
+`mega-osc-router.app` (macOS). Keep your own `config.cfg` when updating. Linux
+needs glibc 2.35 or newer and the XCB libraries (`libxcb-cursor0` on
+Debian/Ubuntu). The macOS application is not notarized: allow it to run with
+`xattr -dr com.apple.quarantine <extracted directory>`.
 
 The `vcpkg.json` manifest is retained for environments that already standardize
 on vcpkg, but the normal CMake workflow does not use it.
