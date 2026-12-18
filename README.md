@@ -18,10 +18,26 @@ CPM dependency supplies Boost.Log and its required Boost libraries. The first
 configure/build downloads and compiles the dependencies, so it can take
 significantly longer than subsequent builds.
 
+The router opens a window with three tabs:
+
+- **Routing** edits the inlets, the outlets and the VRChat connection. "Apply
+  and save" switches to them without restarting the plugins, then writes the
+  config file (other settings in it are kept, comments are not).
+- **VRChat parameters** lists the parameters of the current avatar with their
+  live values. The list comes from the file VRChat writes for each avatar when
+  OSC is enabled, so VRChat must run on the same computer; otherwise only the
+  parameters it sends are shown. VRChat announces the avatar only when it
+  changes: until then, the last known one is shown.
+- **Plugins** lists the libraries found in the `plugins` directory. Those that
+  could not be loaded, or that crashed, are in red with the error.
+
+Use `--headless` to run without a window.
+
 The router loads `config.cfg` at startup; pass another config path as the
 first command-line argument. The example config has separate `inputs`,
 `outputs`, and `vrc` sections. Each input's `host` is the local IPv4 interface
 to bind (`127.0.0.1` for local traffic only, `0.0.0.0` for all interfaces).
+Without a config file, the window starts with the default VRChat ports only.
 Every received packet is forwarded unchanged to each configured output.
 
 The `vrc.input_port` is bound on `0.0.0.0`; packets received on that port are
