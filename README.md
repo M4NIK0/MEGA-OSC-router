@@ -46,6 +46,51 @@ first configure. It is kept separate from Qt because compiling Qt from source
 through CPM is unnecessarily expensive; Qt is consumed through CMake's
 standard `find_package(Qt6 ...)` integration.
 
+## Plugins
+
+Plugins are shared libraries loaded at startup from the `plugins` directory
+next to the executable. Each one implements `IPlugin::run`, which the router
+calls once on a thread dedicated to the plugin:
+
+```cpp
+#include <IPlugin.hpp>
+
+class MyPlugin : public IPlugin
+{
+    public:
+        void run(IPluginContext &context) override
+        {
+            PluginMessage received;
+
+            while (!context.stopRequested()) {
+                if (!context.receive(received, std::chrono::seconds(1)))
+                    continue;
+                // received.port, received.message().address(), .args()...
+
+                OSCPP::Client::StaticPacket<64> packet;
+                packet.openMessage("/my/address", 1).int32(1).closeMessage();
+                context.send(packet);
+            }
+        }
+};
+
+MEGA_OSC_PLUGIN(MyPlugin)
+```
+
+Build it by adding this to `CMakeLists.txt`:
+
+```cmake
+mega_osc_add_plugin(my-plugin plugins/my-plugin/MyPlugin.cpp)
+```
+
+`receive` returns the messages received on every router input, VRChat included.
+`send` goes through the router's socket to every configured output, VRChat
+included. A plugin that falls more than 1024 messages behind loses the oldest
+ones. `run` must return once `stopRequested()` is true, otherwise the router
+cannot exit on Ctrl+C (a second Ctrl+C forces it). Build plugins with the same
+compiler and settings as the router. See `plugins/example` for a working
+plugin, which answers `/example/ping` with `/example/pong`.
+
 ## Create a distributable package
 
 The install tree includes Qt runtime libraries and plugins when the Qt

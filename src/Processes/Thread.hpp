@@ -1,5 +1,5 @@
 /*
-** EPITECH PROJECT, 2026
+** NYANIKO PROJECT, 2026
 ** Thread.hpp
 ** File description:
 ** MEGA-OSC-router

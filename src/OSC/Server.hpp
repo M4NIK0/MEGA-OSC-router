@@ -1,5 +1,5 @@
 /*
-** EPITECH PROJECT, 2026
+** NYANIKO PROJECT, 2026
 ** Server.hpp
 ** File description:
 ** MEGA-OSC-router
@@ -9,8 +9,11 @@
 
 #include <oscpp/server.hpp>
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 
@@ -19,6 +22,7 @@ class Server
     public:
         using Handler =
             std::function<void(std::uint16_t, const OSCPP::Server::Packet &)>;
+        using BindingId = std::uint64_t;
 
         Server();
         ~Server();
@@ -30,9 +34,24 @@ class Server
                          std::string ipAddress = "127.0.0.1");
         void addForwardTarget(std::uint16_t port, std::string host,
                               std::vector<std::uint16_t> ignoredInputPorts = {});
-        void bind(std::uint16_t port, std::string addressPrefix,
-                  Handler handler);
+
+        // Bindings may be added and removed from any thread while listening,
+        // but not from inside a handler. Handlers run on the listen() thread.
+        BindingId bind(std::uint16_t port, std::string addressPrefix,
+                       Handler handler);
+        // Same as bind(), for messages received on any listener.
+        BindingId bindAll(std::string addressPrefix, Handler handler);
+        // Once this returns, the handler is not running and never will again.
+        void unbind(BindingId id);
+
+        // Sends a packet to every forward target. Thread-safe as long as all
+        // targets have been added beforehand.
+        void send(const void *data, std::size_t size) const;
+
+        // Blocks until stop() is called.
         void listen() const;
+        // Safe to call from any thread and from a signal handler.
+        void stop();
 
     private:
         struct Listener
@@ -44,7 +63,8 @@ class Server
 
         struct Binding
         {
-            std::uint16_t port;
+            BindingId id;
+            std::uint16_t port; // AnyPort matches every listener
             std::string addressPrefix;
             Handler handler;
         };
@@ -59,9 +79,18 @@ class Server
 
         std::vector<Listener> listeners;
         std::vector<Binding> bindings;
+        BindingId nextBindingId = 0;
+        mutable std::shared_mutex bindingsMutex;
         std::vector<ForwardTarget> forwardTargets;
         std::intptr_t sendSocket;
+        std::atomic<bool> stopRequested = false;
 
+        static constexpr std::uint16_t AnyPort = 0;
+
+        BindingId addBinding(std::uint16_t port, std::string addressPrefix,
+                             Handler handler);
+        void sendTo(const ForwardTarget &target, const void *data,
+                    std::size_t size) const;
         void dispatchPacket(std::uint16_t port,
                             const OSCPP::Server::Packet &packet) const;
 };

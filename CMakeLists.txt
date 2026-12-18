@@ -60,20 +60,22 @@ CPMAddPackage(
         "BUILD_TESTS OFF"
 )
 
+find_package(Threads REQUIRED)
 find_package(Qt6 6.5 CONFIG REQUIRED COMPONENTS Widgets)
-configure_file(config.cfg "${CMAKE_CURRENT_BINARY_DIR}/config.cfg" COPYONLY)
 
 add_executable(mega-osc-router
         src/main.cpp
         src/Config/RouterConfig.cpp
         src/Config/RouterConfig.hpp
         src/plugins/IPlugin.hpp
+        src/plugins/PluginManager.cpp
+        src/plugins/PluginManager.hpp
+        src/plugins/SharedLibrary.cpp
+        src/plugins/SharedLibrary.hpp
         src/OSC/Server.cpp
         src/OSC/Server.hpp
         src/Processes/Thread.cpp
         src/Processes/Thread.hpp
-        src/Networking/Packets.cpp
-        src/Networking/Packets.hpp
         src/Processes/ICallback.hpp
 )
 
@@ -82,6 +84,8 @@ target_link_libraries(mega-osc-router PRIVATE
     Boost::log
     oscpp::oscpp
     config++
+    Threads::Threads
+    ${CMAKE_DL_LIBS}
 )
 
 if(WIN32)
@@ -99,7 +103,27 @@ install(TARGETS mega-osc-router
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
     BUNDLE DESTINATION .
 )
-install(FILES config.cfg DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
+# Builds <name> as a shared library in the "plugins" directory next to the
+# router executable, from which it is loaded at startup.
+function(mega_osc_add_plugin name)
+    add_library(${name} MODULE ${ARGN})
+    target_include_directories(${name} PRIVATE
+        "${PROJECT_SOURCE_DIR}/src/plugins"
+    )
+    target_link_libraries(${name} PRIVATE oscpp::oscpp)
+    set_target_properties(${name} PROPERTIES
+        PREFIX ""
+        SUFFIX "${CMAKE_SHARED_LIBRARY_SUFFIX}"
+        CXX_VISIBILITY_PRESET hidden
+        LIBRARY_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:mega-osc-router>/plugins"
+    )
+    install(TARGETS ${name}
+        LIBRARY DESTINATION "${CMAKE_INSTALL_BINDIR}/plugins"
+    )
+endfunction()
+
+mega_osc_add_plugin(example-plugin plugins/example/ExamplePlugin.cpp)
 
 # Qt 6.5+ generates a deployment script that copies Qt and plugin libraries
 # into the install tree. CPack then packages the complete runnable tree.
