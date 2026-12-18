@@ -74,6 +74,9 @@ jobs:
             Linux)
               tar -xzf "build/$PACKAGE.tar.gz" -C check
               Xvfb :99 &
+              # Wait until it accepts connections.
+              timeout 30 bash -c \
+                'until [ -S /tmp/.X11-unix/X99 ]; do sleep 0.1; done'
               export DISPLAY=:99
               program="check/$PACKAGE/bin/mega-osc-router" ;;
             Windows)
