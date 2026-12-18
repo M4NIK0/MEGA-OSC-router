@@ -27,7 +27,7 @@ namespace
     }
 }
 
-// Sends a chatbox message every second and answers incoming chatbox messages.
+// Sends a periodic chatbox message, answers chatbox input, and reacts to Boop.
 class ExamplePlugin : public IPlugin
 {
     public:
@@ -50,18 +50,32 @@ class ExamplePlugin : public IPlugin
                         nextMessage - now) + std::chrono::milliseconds(1);
                 if (!context.receive(received, timeout))
                     continue;
-                if (std::string_view(received.message().address()) !=
-                    "/chatbox/input")
+                const auto message = received.message();
+                const std::string_view address = message.address();
+                if (address == "/avatar/parameters/Boop") {
+                    auto args = message.args();
+                    if (!args.atEnd()) {
+                        const char tag = args.tag();
+                        if (tag == 'T' || tag == 'F') {
+                            const bool booped = tag == 'T';
+                            if (booped && !this->_boopActive)
+                                sendChatboxMessage(context, "Boop!");
+                            this->_boopActive = booped;
+                        }
+                    }
+                    continue;
+                }
+                if (address != "/chatbox/input")
                     continue;
 
-                const auto reply =
-                    "Pong " + std::to_string(++this->_count);
+                const auto reply = "Pong " + std::to_string(++this->_count);
                 sendChatboxMessage(context, reply.c_str());
             }
         }
 
     private:
         std::int32_t _count = 0;
+        bool _boopActive = false;
 };
 
 MEGA_OSC_PLUGIN(ExamplePlugin)
