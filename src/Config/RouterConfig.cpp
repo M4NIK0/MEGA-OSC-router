@@ -9,6 +9,7 @@
 
 #include <libconfig.h++>
 
+#include <filesystem>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -59,6 +60,30 @@ namespace
         }
         return endpoints;
     }
+
+    libconfig::Setting &replaceSetting(libconfig::Setting &root,
+                                       const char *field,
+                                       libconfig::Setting::Type type)
+    {
+        if (root.exists(field))
+            root.remove(field);
+        return root.add(field, type);
+    }
+
+    void writeEndpoints(libconfig::Setting &root, const char *field,
+                        const std::vector<RouterEndpoint> &endpoints)
+    {
+        libconfig::Setting &list =
+            replaceSetting(root, field, libconfig::Setting::TypeList);
+        for (const auto &endpoint : endpoints) {
+            libconfig::Setting &item =
+                list.add(libconfig::Setting::TypeGroup);
+            item.add("name", libconfig::Setting::TypeString) = endpoint.name;
+            item.add("port", libconfig::Setting::TypeInt) =
+                static_cast<int>(endpoint.port);
+            item.add("host", libconfig::Setting::TypeString) = endpoint.host;
+        }
+    }
 }
 
 RouterConfig loadRouterConfig(const std::string &path)
@@ -79,7 +104,7 @@ RouterConfig loadRouterConfig(const std::string &path)
         throw std::runtime_error("Missing 'vrc' configuration");
     const libconfig::Setting &vrc = root["vrc"];
 
-    RouterConfig result{
+    return {
         readEndpoints(root, "inputs"),
         readEndpoints(root, "outputs"),
         {
@@ -88,7 +113,32 @@ RouterConfig loadRouterConfig(const std::string &path)
             requiredString(vrc, "host")
         }
     };
-    if (result.inputs.empty())
-        throw std::runtime_error("Configure at least one router input");
-    return result;
+}
+
+void saveRouterConfig(const RouterConfig &config, const std::string &path)
+{
+    try {
+        libconfig::Config file;
+        if (std::filesystem::exists(path))
+            file.readFile(path.c_str());
+
+        libconfig::Setting &root = file.getRoot();
+        writeEndpoints(root, "inputs", config.inputs);
+        writeEndpoints(root, "outputs", config.outputs);
+        libconfig::Setting &vrc =
+            replaceSetting(root, "vrc", libconfig::Setting::TypeGroup);
+        vrc.add("input_port", libconfig::Setting::TypeInt) =
+            static_cast<int>(config.vrchat.inputPort);
+        vrc.add("output_port", libconfig::Setting::TypeInt) =
+            static_cast<int>(config.vrchat.outputPort);
+        vrc.add("host", libconfig::Setting::TypeString) = config.vrchat.host;
+
+        // Written aside first so that a failure cannot truncate the config.
+        const std::string temporaryPath = path + ".tmp";
+        file.writeFile(temporaryPath.c_str());
+        std::filesystem::rename(temporaryPath, path);
+    } catch (const std::exception &error) {
+        throw std::runtime_error("Could not write config file '" + path +
+                                 "': " + error.what());
+    }
 }

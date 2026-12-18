@@ -20,9 +20,9 @@ struct RouterEndpoint
 
 struct VRChatConfig
 {
-    std::uint16_t inputPort;
-    std::uint16_t outputPort;
-    std::string host;
+    std::uint16_t inputPort = 9001;
+    std::uint16_t outputPort = 9000;
+    std::string host = "127.0.0.1";
 };
 
 struct RouterConfig
@@ -33,3 +33,5 @@ struct RouterConfig
 };
 
 RouterConfig loadRouterConfig(const std::string &path);
+// Other settings already present in the file are kept, comments are not.
+void saveRouterConfig(const RouterConfig &config, const std::string &path);
