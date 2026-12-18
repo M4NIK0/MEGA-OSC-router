@@ -9,26 +9,54 @@
 
 #include <string_view>
 
-// Answers every /example/ping with /example/pong and a counter.
+namespace
+{
+    void sendChatboxMessage(IPluginContext &context, const char *text)
+    {
+        constexpr char address[] = "/chatbox/input";
+        constexpr std::size_t typeTagOffset = (sizeof(address) + 3) & ~3u;
+
+        OSCPP::Client::StaticPacket<64> packet;
+        packet.openMessage(address, 2).string(text).closeMessage();
+
+        // OSC encodes true as a "T" type tag with no payload; OSCPP has no
+        // boolean writer, so replace the unused tag terminator.
+        auto *data = static_cast<char *>(packet.data());
+        data[typeTagOffset + 2] = 'T';
+        context.send(packet);
+    }
+}
+
+// Sends a chatbox message every second and answers incoming chatbox messages.
 class ExamplePlugin : public IPlugin
 {
     public:
         void run(IPluginContext &context) override
         {
             PluginMessage received;
+            auto nextMessage = std::chrono::steady_clock::now();
 
             while (!context.stopRequested()) {
-                if (!context.receive(received, std::chrono::seconds(1)))
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= nextMessage) {
+                    sendChatboxMessage(
+                        context, "Hello from the example plugin!");
+                    nextMessage = now + std::chrono::seconds(1);
+                    continue;
+                }
+
+                const auto timeout =
+                    std::chrono::duration_cast<std::chrono::milliseconds>(
+                        nextMessage - now) + std::chrono::milliseconds(1);
+                if (!context.receive(received, timeout))
                     continue;
                 if (std::string_view(received.message().address()) !=
-                    "/example/ping")
+                    "/chatbox/input")
                     continue;
 
-                OSCPP::Client::StaticPacket<64> reply;
-                reply.openMessage("/example/pong", 1)
-                    .int32(++this->_count)
-                    .closeMessage();
-                context.send(reply);
+                const auto reply =
+                    "Pong " + std::to_string(++this->_count);
+                sendChatboxMessage(context, reply.c_str());
             }
         }
 
