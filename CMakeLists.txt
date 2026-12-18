@@ -77,6 +77,22 @@ add_executable(mega-osc-router
         src/Processes/Thread.cpp
         src/Processes/Thread.hpp
         src/Processes/ICallback.hpp
+        src/Router/Router.cpp
+        src/Router/Router.hpp
+        src/UI/MainWindow.cpp
+        src/UI/MainWindow.hpp
+        src/UI/ParametersPage.cpp
+        src/UI/ParametersPage.hpp
+        src/UI/PluginsPage.cpp
+        src/UI/PluginsPage.hpp
+        src/UI/RoutingPage.cpp
+        src/UI/RoutingPage.hpp
+        src/UI/Theme.cpp
+        src/UI/Theme.hpp
+        src/VRChat/AvatarConfig.cpp
+        src/VRChat/AvatarConfig.hpp
+        src/VRChat/VRChatMonitor.cpp
+        src/VRChat/VRChatMonitor.hpp
 )
 
 target_link_libraries(mega-osc-router PRIVATE
