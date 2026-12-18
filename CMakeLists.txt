@@ -52,6 +52,13 @@ CPMAddPackage(
         "BUILD_TESTS OFF"
 )
 
+# libconfig names its target differently with MSVC.
+if(TARGET libconfig++)
+    set(LIBCONFIG_TARGET libconfig++)
+else()
+    set(LIBCONFIG_TARGET config++)
+endif()
+
 find_package(Threads REQUIRED)
 find_package(Qt6 6.5 CONFIG REQUIRED COMPONENTS Widgets)
 
@@ -91,7 +98,7 @@ qt_add_executable(mega-osc-router
 target_link_libraries(mega-osc-router PRIVATE
     Qt6::Widgets
     oscpp::oscpp
-    config++
+    ${LIBCONFIG_TARGET}
     Threads::Threads
     ${CMAKE_DL_LIBS}
 )
