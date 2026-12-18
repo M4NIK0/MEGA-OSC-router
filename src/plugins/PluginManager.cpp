@@ -24,13 +24,14 @@
 
 namespace
 {
-#if defined(_WIN32)
-    constexpr const char *LibraryExtension = ".dll";
-#elif defined(__APPLE__)
-    constexpr const char *LibraryExtension = ".dylib";
-#else
-    constexpr const char *LibraryExtension = ".so";
-#endif
+    // Libraries of other platforms are tried as well, so that they are reported
+    // as failing to load instead of being silently ignored.
+    bool isLibrary(const std::filesystem::path &path)
+    {
+        const std::filesystem::path extension = path.extension();
+        return extension == ".so" || extension == ".dll" ||
+               extension == ".dylib";
+    }
 
     // A plugin too slow to keep up loses its oldest messages rather than
     // blocking the router or growing without limit.
@@ -121,13 +122,35 @@ class PluginManager::Plugin
             this->_thread.request_stop();
         }
 
+        PluginStatus::State state() const
+        {
+            const std::lock_guard lock(this->_stateMutex);
+            return this->_state;
+        }
+
+        std::string error() const
+        {
+            const std::lock_guard lock(this->_stateMutex);
+            return this->_error;
+        }
+
     private:
         // Destroyed in reverse order: the thread is joined first, then the
         // instance is deleted, and only then is its code unloaded.
         std::string _name;
         SharedLibrary _library;
         std::unique_ptr<IPlugin, void (*)(IPlugin *)> _instance;
+        mutable std::mutex _stateMutex;
+        PluginStatus::State _state = PluginStatus::State::Running;
+        std::string _error;
         std::jthread _thread;
+
+        void setState(PluginStatus::State state, std::string error = {})
+        {
+            const std::lock_guard lock(this->_stateMutex);
+            this->_state = state;
+            this->_error = std::move(error);
+        }
 
         void run(Server &server, std::stop_token stopToken)
         {
@@ -141,11 +164,14 @@ class PluginManager::Plugin
             // An exception leaving a thread would terminate the whole router.
             try {
                 this->_instance->run(context);
+                this->setState(PluginStatus::State::Stopped);
             } catch (const std::exception &error) {
                 std::cerr << "Plugin '" << this->_name
                           << "' failed: " << error.what() << '\n';
+                this->setState(PluginStatus::State::Crashed, error.what());
             } catch (...) {
                 std::cerr << "Plugin '" << this->_name << "' failed\n";
+                this->setState(PluginStatus::State::Crashed, "unknown error");
             }
             server.unbind(binding);
         }
@@ -156,13 +182,21 @@ PluginManager::PluginManager(Server &server) : _server(server) {}
 PluginManager::~PluginManager()
 {
     // Signal all of them before joining any, so that they stop in parallel.
-    for (const auto &plugin : this->_plugins)
-        plugin->requestStop();
+    for (const auto &entry : this->_plugins) {
+        if (entry.plugin)
+            entry.plugin->requestStop();
+    }
 }
 
 void PluginManager::load(const std::filesystem::path &path)
 {
-    this->_plugins.push_back(std::make_unique<Plugin>(this->_server, path));
+    try {
+        auto plugin = std::make_unique<Plugin>(this->_server, path);
+        this->_plugins.push_back({path, std::move(plugin), {}});
+    } catch (const std::exception &error) {
+        this->_plugins.push_back({path, nullptr, error.what()});
+        throw;
+    }
     std::cout << "Loaded plugin " << path.string() << std::endl;
 }
 
@@ -173,8 +207,7 @@ void PluginManager::loadDirectory(const std::filesystem::path &directory)
 
     std::vector<std::filesystem::path> paths;
     for (const auto &entry : std::filesystem::directory_iterator(directory)) {
-        if (entry.is_regular_file() &&
-            entry.path().extension() == LibraryExtension)
+        if (entry.is_regular_file() && isLibrary(entry.path()))
             paths.push_back(entry.path());
     }
     std::sort(paths.begin(), paths.end());
@@ -187,4 +220,18 @@ void PluginManager::loadDirectory(const std::filesystem::path &directory)
                       << error.what() << '\n';
         }
     }
+}
+
+std::vector<PluginStatus> PluginManager::statuses() const
+{
+    std::vector<PluginStatus> result;
+    for (const auto &entry : this->_plugins) {
+        if (entry.plugin)
+            result.push_back({entry.path, entry.plugin->state(),
+                              entry.plugin->error()});
+        else
+            result.push_back({entry.path, PluginStatus::State::NotLoaded,
+                              entry.error});
+    }
+    return result;
 }
